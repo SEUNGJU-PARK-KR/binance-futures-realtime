@@ -9,7 +9,7 @@
 
 환경변수
 - ORACLE_KEY_B64 : 오라클 수신용 ed25519 개인키 base64 (없으면 업로드 비활성)
-- ORACLE_HOST    : 기본 ubuntu@129.159.36.59
+- ORACLE_HOST    : 수신 서버 SSH 대상 (예: user@host)
 - MARK_SAMPLE_SEC: 기본 60
 - UPLOAD_SEC     : 기본 600
 """
@@ -32,7 +32,7 @@ import binance_collector as bc
 BASE = Path(__file__).resolve().parent
 DATA = BASE / "data" / "binance" / "futures"
 KEY_PATH = Path("/tmp/dm_oracle_key")
-ORACLE = os.environ.get("ORACLE_HOST", "ubuntu@129.159.36.59")
+ORACLE = os.environ.get("ORACLE_HOST", "")
 UPLOAD_SEC = float(os.environ.get("UPLOAD_SEC", "600"))
 STATE = {"collector": bc.Collector(), "uploads": {"ok": 0, "fail": 0, "last": None},
          "started_utc": datetime.now(timezone.utc).isoformat()}
@@ -44,8 +44,8 @@ def log(msg):
 
 def materialize_key():
     raw = os.environ.get("ORACLE_KEY_B64", "").strip()
-    if not raw:
-        log("ORACLE_KEY_B64 not set; upload disabled")
+    if not raw or not ORACLE:
+        log("ORACLE_KEY_B64/ORACLE_HOST not set; upload disabled")
         return False
     KEY_PATH.write_bytes(base64.b64decode(raw))
     KEY_PATH.chmod(stat.S_IRUSR | stat.S_IWUSR)
