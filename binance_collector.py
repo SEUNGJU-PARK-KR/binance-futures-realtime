@@ -144,7 +144,14 @@ class Collector:
                 async with websockets.connect("wss://fstream.binance.com/ws", open_timeout=20,
                                               ping_interval=20, ping_timeout=30,
                                               max_size=2 ** 23) as ws:
-                    await ws.send(json.dumps({"method": "SUBSCRIBE", "params": params, "id": 1}))
+                    # SUBSCRIBE 한 번에 보낼 수 있는 파라미터 수 제한(1008 payload too long) → 100개씩 나눠 보낸다
+                    for i in range(0, len(params), 100):
+                        await ws.send(json.dumps({"method": "SUBSCRIBE",
+                                                  "params": params[i:i + 100],
+                                                  "id": i // 100 + 1}))
+                        await asyncio.sleep(0.4)
+                        if self.stop:
+                            break
                     self.stats["liquidation"]["connected"] = True
                     print(f"[{utcnow().isoformat()}] forceOrder subscribing "
                           f"{len(params)} streams", flush=True)
