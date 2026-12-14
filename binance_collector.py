@@ -122,22 +122,42 @@ class Collector:
             pass
 
     async def run_force_order(self):
+        """전종목 강제청산. `!forceOrder@arr` 무응답에 대비해 종목별 `@forceOrder`도 함께 구독한다."""
+        import urllib.request
         backoff = 1
         while not self.stop:
             t0 = utcnow()
             try:
-                async with websockets.connect(FORCE_ORDER_URL, open_timeout=20,
+                symbols = []
+                try:
+                    req = urllib.request.Request(
+                        "https://fapi.binance.com/fapi/v1/exchangeInfo",
+                        headers={"User-Agent": "dm-collector/1.0"})
+                    with urllib.request.urlopen(req, timeout=25) as r:
+                        info = json.loads(r.read().decode("utf-8"))
+                    symbols = [x["symbol"].lower() for x in info.get("symbols", [])
+                               if x.get("quoteAsset") == "USDT" and x.get("status") == "TRADING"]
+                except Exception as e:
+                    print(f"[{utcnow().isoformat()}] exchangeInfo failed {type(e).__name__}: {e}",
+                          flush=True)
+                params = ["!forceOrder@arr"] + [f"{sym}@forceOrder" for sym in symbols[:900]]
+                async with websockets.connect("wss://fstream.binance.com/ws", open_timeout=20,
                                               ping_interval=20, ping_timeout=30,
                                               max_size=2 ** 23) as ws:
+                    await ws.send(json.dumps({"method": "SUBSCRIBE", "params": params, "id": 1}))
                     self.stats["liquidation"]["connected"] = True
-                    print(f"[{utcnow().isoformat()}] forceOrder connected", flush=True)
+                    print(f"[{utcnow().isoformat()}] forceOrder subscribing "
+                          f"{len(params)} streams", flush=True)
                     async for raw in ws:
                         if self.stop:
                             break
                         msg = json.loads(raw)
-                        o = msg.get("o") or {}
-                        if not o:
+                        if not isinstance(msg, dict) or "o" not in msg:
+                            if "result" in msg:
+                                print(f"[{utcnow().isoformat()}] forceOrder ack id={msg.get('id')}",
+                                      flush=True)
                             continue
+                        o = msg["o"]
                         dt = utcnow()
                         row = [msg.get("E") or o.get("T"), o.get("s"), o.get("S"),
                                o.get("p"), o.get("ap"), o.get("l"), o.get("q"), o.get("X")]
