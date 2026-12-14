@@ -26,6 +26,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import paramiko
+import websockets
 
 import binance_collector as bc
 
@@ -130,8 +131,60 @@ def collector_loop():
         time.sleep(10)
 
 
+def diag() -> dict:
+    """바이낸스 접근성 진단: REST ping + 단일 종목 WS 수신 여부."""
+    import ssl
+    import urllib.request
+    out = {}
+    ctx = ssl.create_default_context()
+    for name, url in (("rest_fapi_ping", "https://fapi.binance.com/fapi/v1/ping"),
+                      ("rest_fapi_time", "https://fapi.binance.com/fapi/v1/time"),
+                      ("rest_spot_ping", "https://api.binance.com/api/v3/ping")):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "diag/1.0"})
+            with urllib.request.urlopen(req, timeout=12, context=ctx) as r:
+                out[name] = f"{r.status} {r.read()[:120].decode('utf-8', 'replace')}"
+        except Exception as e:
+            out[name] = f"{type(e).__name__}: {e}"
+
+    async def ws_probe(url, wait=12):
+        try:
+            async with websockets.connect(url, open_timeout=12, max_size=2 ** 24) as ws:
+                msg = await asyncio.wait_for(ws.recv(), timeout=wait)
+                return f"data {str(msg)[:160]}"
+        except Exception as e:
+            return f"{type(e).__name__}: {e}"
+
+    try:
+        out["ws_bookticker"] = asyncio.run(ws_probe("wss://fstream.binance.com/ws/btcusdt@bookTicker"))
+    except Exception as e:
+        out["ws_bookticker"] = f"{type(e).__name__}: {e}"
+    try:
+        out["ws_aggtrade"] = asyncio.run(ws_probe("wss://fstream.binance.com/ws/btcusdt@aggTrade"))
+    except Exception as e:
+        out["ws_aggtrade"] = f"{type(e).__name__}: {e}"
+    try:
+        out["ws_all_mark"] = asyncio.run(ws_probe("wss://fstream.binance.com/ws/!markPrice@arr@1s"))
+    except Exception as e:
+        out["ws_all_mark"] = f"{type(e).__name__}: {e}"
+    try:
+        out["egress_ip"] = urllib.request.urlopen(
+            "https://ipinfo.io/json", timeout=10, context=ctx).read()[:200].decode("utf-8", "replace")
+    except Exception as e:
+        out["egress_ip"] = f"{type(e).__name__}: {e}"
+    return out
+
+
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path.startswith("/diag"):
+            body = json.dumps(diag(), ensure_ascii=False).encode()
+            self.send_response(200)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         c = STATE["collector"]
         body = json.dumps({
             "ok": True,
