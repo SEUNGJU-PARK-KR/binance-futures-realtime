@@ -155,18 +155,23 @@ def diag() -> dict:
         except Exception as e:
             return f"{type(e).__name__}: {e}"
 
-    try:
-        out["ws_bookticker"] = asyncio.run(ws_probe("wss://fstream.binance.com/ws/btcusdt@bookTicker"))
-    except Exception as e:
-        out["ws_bookticker"] = f"{type(e).__name__}: {e}"
-    try:
-        out["ws_aggtrade"] = asyncio.run(ws_probe("wss://fstream.binance.com/ws/btcusdt@aggTrade"))
-    except Exception as e:
-        out["ws_aggtrade"] = f"{type(e).__name__}: {e}"
-    try:
-        out["ws_all_mark"] = asyncio.run(ws_probe("wss://fstream.binance.com/ws/!markPrice@arr@1s"))
-    except Exception as e:
-        out["ws_all_mark"] = f"{type(e).__name__}: {e}"
+    probes = [
+        ("ws_bookticker", "wss://fstream.binance.com/ws/btcusdt@bookTicker"),
+        ("ws_aggtrade", "wss://fstream.binance.com/ws/btcusdt@aggTrade"),
+        ("ws_aggtrade2", "wss://fstream.binance.com/ws/btcusdt@aggTrade"),
+        ("ws_mark_symbol", "wss://fstream.binance.com/ws/btcusdt@markPrice"),
+        ("ws_all_mark", "wss://fstream.binance.com/ws/!markPrice@arr"),
+        ("ws_all_mark_1s", "wss://fstream.binance.com/ws/!markPrice@arr@1s"),
+        ("ws_all_mark_combined", "wss://fstream.binance.com/stream?streams=!markPrice@arr"),
+        ("ws_all_forceorder", "wss://fstream.binance.com/ws/!forceOrder@arr"),
+        ("ws_all_ticker", "wss://fstream.binance.com/ws/!ticker@arr"),
+    ]
+    for label, url in probes:
+        try:
+            out[label] = asyncio.run(ws_probe(url, wait=15))
+        except Exception as e:
+            out[label] = f"{type(e).__name__}: {e}"
+
     try:
         out["egress_ip"] = urllib.request.urlopen(
             "https://ipinfo.io/json", timeout=10, context=ctx).read()[:200].decode("utf-8", "replace")
