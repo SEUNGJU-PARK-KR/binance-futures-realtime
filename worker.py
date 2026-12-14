@@ -156,19 +156,14 @@ def diag() -> dict:
             return f"{type(e).__name__}: {e}"
 
     probes = [
-        ("ws_bookticker", "wss://fstream.binance.com/ws/btcusdt@bookTicker"),
-        ("ws_aggtrade", "wss://fstream.binance.com/ws/btcusdt@aggTrade"),
-        ("ws_aggtrade2", "wss://fstream.binance.com/ws/btcusdt@aggTrade"),
-        ("ws_mark_symbol", "wss://fstream.binance.com/ws/btcusdt@markPrice"),
+        ("ws_mark_symbol", "wss://fstream.binance.com/ws/btcusdt@markPrice@1s"),
+        ("ws_force_symbol", "wss://fstream.binance.com/ws/btcusdt@forceOrder"),
         ("ws_all_mark", "wss://fstream.binance.com/ws/!markPrice@arr"),
-        ("ws_all_mark_1s", "wss://fstream.binance.com/ws/!markPrice@arr@1s"),
-        ("ws_all_mark_combined", "wss://fstream.binance.com/stream?streams=!markPrice@arr"),
         ("ws_all_forceorder", "wss://fstream.binance.com/ws/!forceOrder@arr"),
-        ("ws_all_ticker", "wss://fstream.binance.com/ws/!ticker@arr"),
     ]
     for label, url in probes:
         try:
-            out[label] = asyncio.run(ws_probe(url, wait=15))
+            out[label] = asyncio.run(ws_probe(url, wait=10))
         except Exception as e:
             out[label] = f"{type(e).__name__}: {e}"
 
