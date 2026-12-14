@@ -4,7 +4,8 @@
 
 수집 스트림 (wss://fstream.binance.com)
 - `!forceOrder@arr` : 전종목 강제청산(청산 주문) 실시간
-- `!markPrice@arr@1s`: 전종목 마크가격·지수가격·펀딩비율·다음 펀딩시각 (기본 60초마다 1회 샘플 저장)
+- REST `GET /fapi/v1/premiumIndex`: 전종목 마크가격·지수가격·펀딩비율·다음 펀딩시각 (기본 60초마다)
+  (WS `!markPrice@arr@1s`는 응답이 오지 않아 실측 후 REST 폴링으로 대체 — 2026-12-14)
 
 저장
 - data/binance/futures/liquidation/year=YYYY/date=YYYY-MM-DD/hour=HH.jsonl.gz (UTC)
@@ -157,48 +158,43 @@ class Collector:
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 60)
 
-    async def run_mark_price(self):
-        backoff = 1
+    async def run_premium_index(self):
+        """전종목 마크가격·펀딩비율을 REST로 주기 수집 (WS markPrice 스트림이 무응답이라 대체)."""
+        import urllib.request
+        backoff = 5
         while not self.stop:
-            t0 = utcnow()
+            t0 = time.time()
             try:
-                async with websockets.connect(MARK_PRICE_URL, open_timeout=20,
-                                              ping_interval=20, ping_timeout=30,
-                                              max_size=2 ** 25) as ws:
-                    self.stats["markprice"]["connected"] = True
-                    print(f"[{utcnow().isoformat()}] markPrice connected", flush=True)
-                    last_sample = 0.0
-                    async for raw in ws:
-                        if self.stop:
-                            break
-                        now = time.time()
-                        if now - last_sample < MARK_SAMPLE_SEC:
-                            continue
-                        last_sample = now
-                        rows = json.loads(raw)
-                        if not isinstance(rows, list):
-                            continue
-                        dt = utcnow()
-                        ts = int(now * 1000)
-                        for m in rows:
-                            self.mrk.write([ts, m.get("s"), m.get("p"), m.get("i"),
-                                            m.get("r"), m.get("T")], dt)
-                            self.stats["markprice"]["count"] += 1
-                        self.stats["markprice"]["symbols"] = len(rows)
-                        self.stats["markprice"]["last_utc"] = dt.isoformat()
-                        backoff = 1
+                req = urllib.request.Request(
+                    "https://fapi.binance.com/fapi/v1/premiumIndex",
+                    headers={"User-Agent": "dm-collector/1.0"})
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    rows = json.loads(r.read().decode("utf-8"))
+                dt = utcnow()
+                ts = int(time.time() * 1000)
+                n = 0
+                for m in rows:
+                    self.mrk.write([ts, m.get("symbol"), m.get("markPrice"), m.get("indexPrice"),
+                                    m.get("lastFundingRate"), m.get("nextFundingTime")], dt)
+                    n += 1
+                self.stats["markprice"]["count"] += n
+                self.stats["markprice"]["symbols"] = n
+                self.stats["markprice"]["last_utc"] = dt.isoformat()
+                self.stats["markprice"]["connected"] = True
+                backoff = 5
             except Exception as e:
-                print(f"[{utcnow().isoformat()}] markPrice error {type(e).__name__}: {e}",
+                self.stats["markprice"]["connected"] = False
+                self.stats["markprice"]["disconnects"] += 1
+                print(f"[{utcnow().isoformat()}] premiumIndex error {type(e).__name__}: {e}",
                       flush=True)
-            if self.stop:
-                break
-            self.stats["markprice"]["connected"] = False
-            self.stats["markprice"]["disconnects"] += 1
-            self.mrk.flush()
-            log_gap({"stream": "markPrice", "at_utc": utcnow().isoformat(),
-                     "since_utc": t0.isoformat(), "reconnect_in_sec": backoff})
-            await asyncio.sleep(backoff)
-            backoff = min(backoff * 2, 60)
+                log_gap({"stream": "premiumIndex", "at_utc": utcnow().isoformat(),
+                         "error": f"{type(e).__name__}: {e}"[:200]})
+            wait = max(0.0, MARK_SAMPLE_SEC - (time.time() - t0))
+            slept = 0.0
+            while slept < wait and not self.stop:
+                await asyncio.sleep(min(5.0, wait - slept))
+                slept += 5.0
+            backoff = min(backoff * 2, 120)
 
     async def state_loop(self):
         while not self.stop:
@@ -209,7 +205,7 @@ class Collector:
         log_gap({"stream": "start", "at_utc": utcnow().isoformat(), "pid": os.getpid(),
                  "mark_sample_sec": MARK_SAMPLE_SEC})
         tasks = [asyncio.create_task(self.run_force_order()),
-                 asyncio.create_task(self.run_mark_price()),
+                 asyncio.create_task(self.run_premium_index()),
                  asyncio.create_task(self.state_loop())]
         if TEST_SEC > 0:
             tasks.append(asyncio.create_task(self._stopper()))
