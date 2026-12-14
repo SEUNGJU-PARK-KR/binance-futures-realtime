@@ -59,7 +59,8 @@ def push_file(local: Path, kind: str, datepart: str, hour: str) -> bool:
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
     try:
-        client.connect(ORACLE, port=22, username=ORACLE.split("@")[0],
+        user, _, host = ORACLE.partition("@")
+        client.connect(host or ORACLE, port=22, username=user,
                        key_filename=str(KEY_PATH), timeout=25, banner_timeout=30,
                        auth_timeout=30, look_for_keys=False, allow_agent=False)
         chan = client.get_transport().open_session()
