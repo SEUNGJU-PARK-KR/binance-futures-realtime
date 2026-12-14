@@ -34,7 +34,7 @@ except ImportError:
     print("websockets 패키지가 필요합니다: pip install websockets", flush=True)
     raise
 
-BASE = Path(os.environ.get("DM_BASE", Path(__file__).resolve().parent.parent))
+BASE = Path(os.environ.get("DM_BASE") or Path(__file__).resolve().parent)
 DATA = BASE / "data" / "binance" / "futures"
 STATE_DIR = BASE / "collector"
 STATE = STATE_DIR / "state.json"
