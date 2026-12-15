@@ -22,7 +22,7 @@ import threading
 import time
 import traceback
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import paramiko
@@ -133,46 +133,80 @@ def collector_loop():
 
 
 def diag() -> dict:
-    """바이낸스 접근성 진단: REST ping + 단일 종목 WS 수신 여부."""
+    """바이낸스 접근성 진단. 모든 프로브를 병렬·짧은 타임아웃으로 돌려 5초 안에 돌아온다."""
+    return asyncio.run(_diag_async())
+
+
+REST_TIMEOUT = 3.0
+WS_BUDGET = 3.2
+
+
+async def _diag_async() -> dict:
     import ssl
     import urllib.request
-    out = {}
+
     ctx = ssl.create_default_context()
-    for name, url in (("rest_fapi_ping", "https://fapi.binance.com/fapi/v1/ping"),
-                      ("rest_fapi_time", "https://fapi.binance.com/fapi/v1/time"),
-                      ("rest_spot_ping", "https://api.binance.com/api/v3/ping")):
+    t0 = time.monotonic()
+
+    def rest_probe(url: str) -> str:
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "diag/1.0"})
-            with urllib.request.urlopen(req, timeout=12, context=ctx) as r:
-                out[name] = f"{r.status} {r.read()[:120].decode('utf-8', 'replace')}"
+            with urllib.request.urlopen(req, timeout=REST_TIMEOUT, context=ctx) as r:
+                return f"{r.status} {r.read()[:120].decode('utf-8', 'replace')}"
         except Exception as e:
-            out[name] = f"{type(e).__name__}: {e}"
+            return f"{type(e).__name__}: {e}"[:200]
 
-    async def ws_probe(url, wait=12):
+    async def ws_first_frame(url: str, want_force: bool = False) -> str:
+        """연결 후 첫 프레임을 WS_BUDGET 안에서 기다린다."""
+        end = time.monotonic() + WS_BUDGET
         try:
-            async with websockets.connect(url, open_timeout=12, max_size=2 ** 24) as ws:
-                msg = await asyncio.wait_for(ws.recv(), timeout=wait)
-                return f"data {str(msg)[:160]}"
+            async with websockets.connect(url, open_timeout=WS_BUDGET, close_timeout=0.5,
+                                          max_size=2 ** 24) as ws:
+                if want_force:
+                    await ws.send(json.dumps({"method": "SUBSCRIBE",
+                                              "params": ["!forceOrder@arr", "!markPrice@arr@1s"],
+                                              "id": 1}))
+                marks = 0
+                while True:
+                    left = end - time.monotonic()
+                    if left <= 0:
+                        return (f"no_frame_in_{WS_BUDGET}s (markPrice frames={marks})")
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), timeout=left)
+                    except asyncio.TimeoutError:
+                        return (f"no_frame_in_{WS_BUDGET}s (markPrice frames={marks})")
+                    msg = json.loads(raw) if str(raw)[:1] in "[{" else None
+                    if isinstance(msg, dict) and (msg.get("code") is not None
+                                                  or msg.get("error") is not None):
+                        return "error_frame " + json.dumps(msg, ensure_ascii=False)[:160]
+                    data = msg.get("data") if isinstance(msg, dict) and isinstance(
+                        msg.get("data"), dict) else msg
+                    if isinstance(data, dict) and isinstance(data.get("o"), dict):
+                        return "forceOrder_data " + json.dumps(data, ensure_ascii=False)[:160]
+                    marks += 1
+                    if not want_force:
+                        return "data " + str(raw)[:160]
         except Exception as e:
-            return f"{type(e).__name__}: {e}"
+            return f"{type(e).__name__}: {e}"[:200]
 
-    probes = [
-        ("ws_mark_symbol", "wss://fstream.binance.com/ws/btcusdt@markPrice@1s"),
-        ("ws_force_symbol", "wss://fstream.binance.com/ws/btcusdt@forceOrder"),
-        ("ws_all_mark", "wss://fstream.binance.com/ws/!markPrice@arr"),
-        ("ws_all_forceorder", "wss://fstream.binance.com/ws/!forceOrder@arr"),
-    ]
-    for label, url in probes:
-        try:
-            out[label] = asyncio.run(ws_probe(url, wait=10))
-        except Exception as e:
-            out[label] = f"{type(e).__name__}: {e}"
-
-    try:
-        out["egress_ip"] = urllib.request.urlopen(
-            "https://ipinfo.io/json", timeout=10, context=ctx).read()[:200].decode("utf-8", "replace")
-    except Exception as e:
-        out["egress_ip"] = f"{type(e).__name__}: {e}"
+    jobs = {
+        "rest_fapi_ping": asyncio.to_thread(rest_probe, "https://fapi.binance.com/fapi/v1/ping"),
+        "rest_ticker_24hr": asyncio.to_thread(
+            rest_probe, "https://fapi.binance.com/fapi/v1/ticker/price?symbol=BTCUSDT"),
+        # market 데이터(forceOrder·markPrice)는 /market 경로에서만 온다
+        "ws_market_force": ws_first_frame(f"{bc.MARKET_WS}/!forceOrder@arr", want_force=True),
+        "ws_market_mark": ws_first_frame(f"{bc.MARKET_WS}/!markPrice@arr@1s"),
+        "ws_legacy_force": ws_first_frame(f"{bc.LEGACY_WS}/!forceOrder@arr"),
+        "egress_ip": asyncio.to_thread(rest_probe, "https://ipinfo.io/json"),
+    }
+    keys = list(jobs)
+    values = await asyncio.gather(*jobs.values(), return_exceptions=True)
+    out = {}
+    for k, v in zip(keys, values):
+        out[k] = v if isinstance(v, str) else f"{type(v).__name__}: {v}"[:200]
+    out["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+    out["routes"] = {"force": bc.FORCE_ORDER_URL, "legacy": f"{bc.LEGACY_WS}/!forceOrder@arr",
+                     "max_streams_per_conn": bc.MAX_STREAMS_PER_CONN}
     return out
 
 
@@ -209,7 +243,8 @@ def serve_health():
     if not port:
         log("no PORT; running as worker without HTTP")
         return
-    srv = HTTPServer(("0.0.0.0", int(port)), Health)
+    srv = ThreadingHTTPServer(("0.0.0.0", int(port)), Health)
+    srv.daemon_threads = True
     log(f"health server on :{port}")
     srv.serve_forever()
 
